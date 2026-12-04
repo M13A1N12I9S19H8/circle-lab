@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Circle Lab</title>
+<style>
+:root{--bg:#fafaf7;--fg:#1c1c1a;--mut:#6b6b66;--card:#fff;--line:#d9d9d2;--ideal:#16a34a;--out:#dc2626;--in:#2563eb;--ink:#1c1c1a;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#141413;--fg:#ecece6;--mut:#9a9a92;--card:#1e1e1c;--line:#3a3a36;--ideal:#4ade80;--out:#f87171;--in:#60a5fa;--ink:#ecece6}}
+:root[data-theme="dark"]{--bg:#141413;--fg:#ecece6;--mut:#9a9a92;--card:#1e1e1c;--line:#3a3a36;--ideal:#4ade80;--out:#f87171;--in:#60a5fa;--ink:#ecece6}
+*{box-sizing:border-box}html,body{margin:0}
+body{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:16px}
+main{max-width:1000px;margin:0 auto}
+h1{font-size:22px;margin:0 0 4px}p.s{color:var(--mut);margin:0 0 16px}
+.row{display:grid;grid-template-columns:minmax(0,560px) minmax(0,1fr);gap:16px}
+@media(max-width:820px){.row{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
+canvas{display:block;width:100%;touch-action:none;border-radius:8px}
+#cv{cursor:crosshair;background:transparent}
+.bar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:10px;color:var(--mut);font-size:13px}
+button{font:inherit;padding:6px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px}
+.m{border:1px solid var(--line);border-radius:8px;padding:8px}.m b{display:block;font-size:19px}.m span{color:var(--mut);font-size:12px}
+.score b{font-size:34px}
+.legend i{display:inline-block;width:18px;height:3px;vertical-align:middle;margin-right:4px}
+#warn{color:var(--out);font-size:13px;min-height:18px}
+pre{white-space:pre-wrap;word-break:break-all;font-size:12px;color:var(--mut);max-height:220px;overflow:auto}
+</style></head><body><main>
+<h1>Circle Lab</h1>
+<p class="s">Draw one circle in a single stroke. The app fits the best geometric circle and measures how your hand deviated from it.</p>
+<div class="row">
+ <div class="card">
+  <canvas id="cv"></canvas>
+  <div class="bar">
+   <button id="clr">Clear</button>
+   <label>Deviation magnification <input id="mag" type="range" min="1" max="20" value="1"> <b id="magv">1×</b></label>
+  </div>
+  <div class="bar legend"><span><i style="background:var(--ideal)"></i>ideal fit</span><span><i style="background:var(--out)"></i>outside</span><span><i style="background:var(--in)"></i>inside</span></div>
+  <div id="warn"></div>
+ </div>
+ <div style="display:grid;gap:16px;align-content:start">
+  <div class="card"><div class="grid" id="stats"><div class="m"><span>Draw a circle to begin</span></div></div></div>
+  <div class="card"><div style="font-size:13px;color:var(--mut);margin-bottom:6px">Deviation from ideal, d(θ)/R in %, along the stroke</div><canvas id="pv" style="height:170px"></canvas></div>
+ </div>
+</div>
+<details class="card" style="margin-top:16px"><summary>Raw feature vector (JSON)</summary><pre id="json"></pre></details>
+</main>
+<script>
+const cv=document.getElementById('cv'),ctx=cv.getContext('2d'),pv=document.getElementById('pv'),pctx=pv.getContext('2d');
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+let raw=[],drawing=false,res=null,mag=1;
+
+function setup(c,w,h){const d=devicePixelRatio||1;c.width=w*d;c.height=h*d;c.style.height=h+'px';c.getContext('2d').setTransform(d,0,0,d,0,0)}
+function size(){const w=cv.parentElement.clientWidth-24;cv.dataset.w=w;setup(cv,w,w);
+ const pw=pv.parentElement.clientWidth-24;pv.dataset.w=pw;setup(pv,pw,170);raw=[];res=null;render()}
+
+/* ---------- math ---------- */
+function solve3(A,b){const M=A.map((r,i)=>[...r,b[i]]);
+ for(let i=0;i<3;i++){let p=i;for(let r=i+1;r<3;r++)if(Math.abs(M[r][i])>Math.abs(M[p][i]))p=r;[M[i],M[p]]=[M[p],M[i]];
+  for(let r=i+1;r<3;r++){const f=M[r][i]/M[i][i];for(let c=i;c<4;c++)M[r][c]-=f*M[i][c]}}
+ const x=[0,0,0];for(let i=2;i>=0;i--){let s=M[i][3];for(let c=i+1;c<3;c++)s-=M[i][c]*x[c];x[i]=s/M[i][i]}return x}
+
+// uniform arc-length resampling so slow parts of the stroke don't dominate the fit
+function resample(P,N){const d=[0];for(let i=1;i<P.length;i++)d.push(d[i-1]+Math.hypot(P[i].x-P[i-1].x,P[i].y-P[i-1].y));
+ const L=d[d.length-1],out=[];let j=0;
+ for(let k=0;k<N;k++){const s=L*k/(N-1);while(j<P.length-2&&d[j+1]<s)j++;
+  const g=d[j+1]-d[j]||1,u=Math.min(1,Math.max(0,(s-d[j])/g)),A=P[j],B=P[j+1];
+  out.push({x:A.x+u*(B.x-A.x),y:A.y+u*(B.y-A.y),t:A.t+u*(B.t-A.t)})}
+ return{pts:out,L}}
+
+function fit(P){const n=P.length;let mx=0,my=0;P.forEach(p=>{mx+=p.x;my+=p.y});mx/=n;my/=n;
+ let Suu=0,Suv=0,Svv=0,Suuu=0,Svvv=0,Suvv=0,Svuu=0;
+ P.forEach(p=>{const u=p.x-mx,v=p.y-my;Suu+=u*u;Suv+=u*v;Svv+=v*v;Suuu+=u**3;Svvv+=v**3;Suvv+=u*v*v;Svuu+=v*u*u});
+ const det=Suu*Svv-Suv*Suv,r1=.5*(Suuu+Suvv),r2=.5*(Svvv+Svuu);
+ const uc=(r1*Svv-r2*Suv)/det,vc=(Suu*r2-Suv*r1)/det;
+ let a=mx+uc,b=my+vc,R=Math.sqrt(uc*uc+vc*vc+(Suu+Svv)/n);        // Kåsa initial guess
+ let it=0;
+ for(;it<100;it++){                                                // Gauss-Newton on geometric residuals
+  const JTJ=[[0,0,0],[0,0,0],[0,0,0]],g=[0,0,0];
+  P.forEach(p=>{const dx=p.x-a,dy=p.y-b,ri=Math.hypot(dx,dy)||1e-9,f=ri-R,J=[-dx/ri,-dy/ri,-1];
+   for(let i=0;i<3;i++){g[i]+=J[i]*f;for(let j=0;j<3;j++)JTJ[i][j]+=J[i]*J[j]}});
+  const s=solve3(JTJ,g.map(v=>-v));a+=s[0];b+=s[1];R+=s[2];
+  if(Math.hypot(...s)<1e-10)break}
+ return{a,b,R,it}}
+
+function analyze(rawPts){
+ const {pts:P,L}=resample(rawPts,360),{a,b,R,it}=fit(P),N=P.length;
+ const th=[],r=[];let prev=0;
+ P.forEach((p,i)=>{let t=Math.atan2(p.y-b,p.x-a);
+  if(i){while(t-prev>Math.PI)t-=2*Math.PI;while(t-prev<-Math.PI)t+=2*Math.PI}
+  th.push(t);prev=t;r.push(Math.hypot(p.x-a,p.y-b))});
+ const dir=Math.sign(th[N-1]-th[0])||1,ph=th.map(t=>Math.abs(t-th[0])),cov=ph[N-1];
+ const d=r.map(v=>(v-R)/R);
+ const rms=Math.sqrt(d.reduce((s,v)=>s+v*v,0)/N),mx=Math.max(...d.map(Math.abs));
+ const maxOut=Math.max(...d),maxIn=Math.min(...d);
+ // drift: slope of d vs progress (per full turn)
+ const mp=ph.reduce((s,v)=>s+v,0)/N,md=d.reduce((s,v)=>s+v,0)/N;
+ let sxy=0,sxx=0;ph.forEach((p,i)=>{sxy+=(p-mp)*(d[i]-md);sxx+=(p-mp)**2});
+ const drift=(sxy/sxx)*2*Math.PI;
+ // Fourier harmonics of d over one turn
+ const M=128,dj=[];let k=0;
+ for(let j=0;j<M;j++){const f=2*Math.PI*j/M;if(f>=cov){dj.push(d[N-1]);continue}
+  while(k<N-2&&ph[k+1]<f)k++;const u=(f-ph[k])/((ph[k+1]-ph[k])||1);dj.push(d[k]+u*(d[k+1]-d[k]))}
+ const harm=kk=>{let re=0,im=0;dj.forEach((v,j)=>{const f=2*Math.PI*j*kk/M;re+=v*Math.cos(f);im+=v*Math.sin(f)});return 2/M*Math.hypot(re,im)};
+ // speed
+ const sp=[];const ds=L/(N-1);for(let i=1;i<N;i++){const dt=P[i].t-P[i-1].t;if(dt>0)sp.push(ds/dt)}
+ const ms=sp.reduce((s,v)=>s+v,0)/(sp.length||1),cvS=Math.sqrt(sp.reduce((s,v)=>s+(v-ms)**2,0)/(sp.length||1))/(ms||1);
+ const dur=rawPts[rawPts.length-1].t-rawPts[0].t;
+ const score=Math.round(100*(1-Math.min(1,rms/0.10)));
+ return{a,b,R,it,th,r,d,ph,cov,dir,L,
+  m:{radius_px:R,center_x:a,center_y:b,rms_pct:rms*100,max_dev_pct:mx*100,max_outside_pct:maxOut*100,max_inside_pct:maxIn*100,
+  closure_gap_pct:Math.hypot(P[0].x-P[N-1].x,P[0].y-P[N-1].y)/R*100,coverage_deg:cov*180/Math.PI,overshoot_deg:Math.max(0,(cov-2*Math.PI)*180/Math.PI),
+  drift_pct_per_turn:drift*100,ellipse_k2_pct:harm(2)*100,k3_pct:harm(3)*100,k4_pct:harm(4)*100,
+  direction:dir>0?'clockwise':'counter-clockwise',start_deg_from_top:((th[0]*180/Math.PI+90)%360+360)%360,
+  duration_ms:dur,mean_speed_px_s:ms*1000,speed_cv:cvS,path_len_px:L,fit_iterations:it,score}}}
+
+/* ---------- rendering ---------- */
+function render(){const w=+cv.dataset.w;ctx.clearRect(0,0,w,w);
+ ctx.strokeStyle=css('--line');ctx.lineWidth=1;ctx.strokeRect(.5,.5,w-1,w-1);
+ if(!raw.length){ctx.fillStyle=css('--mut');ctx.font='15px system-ui';ctx.textAlign='center';ctx.fillText('Draw a circle here',w/2,w/2);return}
+ if(!res){ctx.strokeStyle=css('--ink');ctx.lineWidth=2.5;ctx.lineJoin=ctx.lineCap='round';ctx.beginPath();raw.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));ctx.stroke();return}
+ const {a,b,R,th,r,d}=res;
+ ctx.strokeStyle=css('--ideal');ctx.lineWidth=2;ctx.setLineDash([6,5]);ctx.beginPath();ctx.arc(a,b,R,0,2*Math.PI);ctx.stroke();ctx.setLineDash([]);
+ ctx.fillStyle=css('--ideal');ctx.beginPath();ctx.arc(a,b,3,0,7);ctx.fill();
+ ctx.strokeStyle=css('--mut');ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(a,b);ctx.lineTo(a+R*Math.cos(-Math.PI/4),b+R*Math.sin(-Math.PI/4));ctx.stroke();
+ ctx.fillStyle=css('--mut');ctx.font='12px system-ui';ctx.textAlign='left';ctx.fillText('R = '+R.toFixed(1)+' px',a+R*.35,b-R*.4);
+ const mxd=Math.max(0.005,...d.map(Math.abs));ctx.lineWidth=3.5;ctx.lineCap='round';
+ const pos=i=>{const rr=R+mag*(r[i]-R);return[a+rr*Math.cos(th[i]),b+rr*Math.sin(th[i])]};
+ for(let i=1;i<th.length;i++){const[x0,y0]=pos(i-1),[x1,y1]=pos(i),v=d[i];
+  ctx.globalAlpha=.35+.65*Math.min(1,Math.abs(v)/mxd);ctx.strokeStyle=v>=0?css('--out'):css('--in');
+  ctx.beginPath();ctx.moveTo(x0,y0);ctx.lineTo(x1,y1);ctx.stroke()}
+ ctx.globalAlpha=1;const[sx,sy]=pos(0);ctx.fillStyle=css('--ink');ctx.beginPath();ctx.arc(sx,sy,4,0,7);ctx.fill();
+ plot()}
+
+function plot(){const w=+pv.dataset.w,h=170,{d,ph,cov}=res,pad=30;pctx.clearRect(0,0,w,h);
+ const mx=Math.max(2,Math.max(...d.map(Math.abs))*100*1.2);
+ const X=p=>pad+(p/Math.max(cov,2*Math.PI))*(w-pad-8),Y=v=>h/2-(v/mx)*(h/2-14);
+ pctx.strokeStyle=css('--line');pctx.fillStyle=css('--mut');pctx.font='11px system-ui';pctx.lineWidth=1;
+ [-mx,0,mx].forEach(v=>{pctx.beginPath();pctx.moveTo(pad,Y(v));pctx.lineTo(w-8,Y(v));pctx.stroke();pctx.textAlign='right';pctx.fillText(v.toFixed(0)+'%',pad-4,Y(v)+4)});
+ pctx.strokeStyle=css('--ideal');pctx.setLineDash([5,4]);pctx.beginPath();pctx.moveTo(pad,Y(0));pctx.lineTo(w-8,Y(0));pctx.stroke();pctx.setLineDash([]);
+ pctx.strokeStyle=css('--ink');pctx.lineWidth=2;pctx.beginPath();d.forEach((v,i)=>{const x=X(ph[i]),y=Y(v*100);i?pctx.lineTo(x,y):pctx.moveTo(x,y)});pctx.stroke();
+ pctx.fillStyle=css('--mut');pctx.textAlign='left';pctx.fillText('0°',pad,h-2);pctx.textAlign='right';pctx.fillText('360°',w-8,h-2)}
+
+function show(){const m=res.m,f=(v,n=2)=>v.toFixed(n);
+ const items=[['Roundness score',m.score+'/100','score'],['Fitted radius',f(m.radius_px,1)+' px'],['RMS error',f(m.rms_pct)+' % of R'],['Max deviation',f(m.max_dev_pct)+' % of R'],
+ ['Closure gap',f(m.closure_gap_pct)+' % of R'],['Overshoot',f(m.overshoot_deg,0)+'°'],['Radius drift',f(m.drift_pct_per_turn)+' % / turn'],['Ellipse (k=2)',f(m.ellipse_k2_pct)+' %'],
+ ['Squareness (k=4)',f(m.k4_pct)+' %'],['Direction',m.direction],['Start (from top)',f(m.start_deg_from_top,0)+'°'],['Duration',f(m.duration_ms/1000)+' s'],['Speed variation',f(m.speed_cv)+' (CV)']];
+ document.getElementById('stats').innerHTML=items.map(([l,v,c])=>`<div class="m ${c||''}"><span>${l}</span><b>${v}</b></div>`).join('');
+ document.getElementById('json').textContent=JSON.stringify(m,(k,v)=>typeof v==='number'?+v.toFixed(4):v,1);
+ document.getElementById('warn').textContent=m.coverage_deg<330?'Incomplete circle: only '+m.coverage_deg.toFixed(0)+'° drawn, so metrics are less reliable.':''}
+
+/* ---------- input ---------- */
+const pt=e=>{const r=cv.getBoundingClientRect();return{x:e.clientX-r.left,y:e.clientY-r.top,t:e.timeStamp}};
+cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);drawing=true;raw=[pt(e)];res=null;document.getElementById('warn').textContent='';render()});
+cv.addEventListener('pointermove',e=>{if(!drawing)return;(e.getCoalescedEvents?e.getCoalescedEvents():[e]).forEach(c=>{const p=pt(c),l=raw[raw.length-1];if(Math.hypot(p.x-l.x,p.y-l.y)>=.5)raw.push(p)});render()});
+const end=()=>{if(!drawing)return;drawing=false;
+ let L=0;for(let i=1;i<raw.length;i++)L+=Math.hypot(raw[i].x-raw[i-1].x,raw[i].y-raw[i-1].y);
+ if(raw.length<10||L<80){document.getElementById('warn').textContent='Stroke too short. Try a full circle.';raw=[];render();return}
+ res=analyze(raw);show();render()};
+cv.addEventListener('pointerup',end);cv.addEventListener('pointercancel',end);
+document.getElementById('clr').onclick=()=>{raw=[];res=null;document.getElementById('warn').textContent='';render();pctx.clearRect(0,0,+pv.dataset.w,170)};
+document.getElementById('mag').oninput=e=>{mag=+e.target.value;document.getElementById('magv').textContent=mag+'×';if(res)render()};
+addEventListener('resize',()=>{if(!drawing)size()});size();
+</script></body></html>

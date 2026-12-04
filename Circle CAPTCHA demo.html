@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Circle CAPTCHA demo</title>
+<style>
+:root{--bg:#f4f4f0;--fg:#1c1c1a;--mut:#6b6b66;--card:#fff;--line:#d4d4cc;--acc:#2563eb;--ok:#16a34a;--bad:#dc2626;--ink:#1c1c1a;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#141413;--fg:#ecece6;--mut:#9a9a92;--card:#1e1e1c;--line:#3a3a36;--acc:#60a5fa;--ok:#4ade80;--bad:#f87171;--ink:#ecece6}}
+:root[data-theme="dark"]{--bg:#141413;--fg:#ecece6;--mut:#9a9a92;--card:#1e1e1c;--line:#3a3a36;--acc:#60a5fa;--ok:#4ade80;--bad:#f87171;--ink:#ecece6}
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;display:grid;place-items:center;padding:16px}
+.box{width:100%;max-width:340px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;text-align:center;box-shadow:0 4px 20px rgba(0,0,0,.06)}
+h1{font-size:18px;margin:0 0 2px}p{margin:0 0 12px;color:var(--mut);font-size:14px}
+.cwrap{position:relative;width:240px;height:240px;margin:0 auto 12px}
+canvas{display:block;width:240px;height:240px;border:1.5px dashed var(--line);border-radius:12px;touch-action:none;cursor:crosshair}
+#spin{position:absolute;inset:0;display:none;place-items:center;background:color-mix(in srgb,var(--card) 80%,transparent);border-radius:12px;font-size:14px;color:var(--mut)}
+#spin i{width:20px;height:20px;border:3px solid var(--line);border-top-color:var(--acc);border-radius:50%;margin-right:8px;animation:r .8s linear infinite}
+@keyframes r{to{transform:rotate(360deg)}}
+#msg{min-height:44px;font-size:14px}.bad{color:var(--bad)}.ok{color:var(--ok)}
+.row{display:flex;gap:8px;justify-content:center;align-items:center;flex-wrap:wrap}
+button{font:inherit;padding:7px 16px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
+button.p{background:var(--acc);border-color:var(--acc);color:#fff}button:disabled{opacity:.4;cursor:default}
+.dots{display:flex;gap:6px;justify-content:center;margin:2px 0 10px}.dots b{width:8px;height:8px;border-radius:50%;background:var(--line)}.dots b.u{background:var(--bad)}
+.small{font-size:12px;color:var(--mut);margin-top:12px}.small a{color:var(--acc);cursor:pointer;text-decoration:underline}
+#dbg{font-size:12px;color:var(--mut);margin-top:8px;display:none;font-family:ui-monospace,monospace}
+#done{display:none}.big{font-size:56px;line-height:1.1;margin-bottom:6px}
+</style></head><body>
+<div class="box" id="chal">
+ <h1>Verify you’re human</h1>
+ <p>Draw a circle in <b>one stroke</b>. Close it near where you started.</p>
+ <div class="dots" id="dots" aria-label="attempts"><b></b><b></b><b></b></div>
+ <div class="cwrap"><canvas id="cv" width="240" height="240"></canvas><div id="spin"><i></i>Verifying…</div></div>
+ <div id="msg" aria-live="polite"></div>
+ <div class="row"><button id="clr">Clear</button><button id="bot">Simulate bot</button></div>
+ <div class="small">Protected by Circle CAPTCHA (demo) · <a id="tg">show analysis</a><div id="dbg"></div></div>
+</div>
+<div class="box" id="done">
+ <div class="big">🎉</div>
+ <h1>Congratulations, you are human</h1>
+ <p>Your circle had the natural imperfections of a human hand.</p>
+ <button class="p" id="back">← Back</button>
+</div>
+<script>
+const $=id=>document.getElementById(id),cv=$('cv'),ctx=cv.getContext('2d');
+const MAX=3,COOL=8,BOT_RMS=0.001; // RMS error below 0.1% of the radius counts as "perfect"
+let S=240,raw=[],drawing=false,busy=false,locked=false,fails=0,timer=null;
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+(function(){const d=devicePixelRatio||1;cv.width=cv.height=S*d;ctx.setTransform(d,0,0,d,0,0)})();
+
+/* ---------- geometry (same pipeline as Circle Lab) ---------- */
+function solve3(A,b){const M=A.map((r,i)=>[...r,b[i]]);for(let i=0;i<3;i++){let p=i;for(let r=i+1;r<3;r++)if(Math.abs(M[r][i])>Math.abs(M[p][i]))p=r;[M[i],M[p]]=[M[p],M[i]];for(let r=i+1;r<3;r++){const f=M[r][i]/M[i][i];for(let c=i;c<4;c++)M[r][c]-=f*M[i][c]}}const x=[0,0,0];for(let i=2;i>=0;i--){let s=M[i][3];for(let c=i+1;c<3;c++)s-=M[i][c]*x[c];x[i]=s/M[i][i]}return x}
+function resample(P,N){const d=[0];for(let i=1;i<P.length;i++)d.push(d[i-1]+Math.hypot(P[i].x-P[i-1].x,P[i].y-P[i-1].y));const L=d[d.length-1],o=[];let j=0;for(let k=0;k<N;k++){const s=L*k/(N-1);while(j<P.length-2&&d[j+1]<s)j++;const g=d[j+1]-d[j]||1,u=Math.min(1,Math.max(0,(s-d[j])/g));o.push({x:P[j].x+u*(P[j+1].x-P[j].x),y:P[j].y+u*(P[j+1].y-P[j].y)})}return{pts:o,L}}
+function fit(P){const n=P.length;let mx=0,my=0;P.forEach(p=>{mx+=p.x;my+=p.y});mx/=n;my/=n;let a2=0,b2=0,c2=0,u3=0,v3=0,uv2=0,vu2=0;
+ P.forEach(p=>{const u=p.x-mx,v=p.y-my;a2+=u*u;b2+=u*v;c2+=v*v;u3+=u**3;v3+=v**3;uv2+=u*v*v;vu2+=v*u*u});
+ const det=a2*c2-b2*b2,r1=.5*(u3+uv2),r2=.5*(v3+vu2),uc=(r1*c2-r2*b2)/det,vc=(a2*r2-b2*r1)/det;
+ let a=mx+uc,b=my+vc,R=Math.sqrt(uc*uc+vc*vc+(a2+c2)/n);
+ for(let it=0;it<60;it++){const J=[[0,0,0],[0,0,0],[0,0,0]],g=[0,0,0];
+  P.forEach(p=>{const dx=p.x-a,dy=p.y-b,ri=Math.hypot(dx,dy)||1e-9,f=ri-R,j=[-dx/ri,-dy/ri,-1];for(let i=0;i<3;i++){g[i]+=j[i]*f;for(let k=0;k<3;k++)J[i][k]+=j[i]*j[k]}});
+  const s=solve3(J,g.map(v=>-v));a+=s[0];b+=s[1];R+=s[2];if(Math.hypot(...s)<1e-10)break}
+ return{a,b,R}}
+function analyze(rawPts){const{pts:P,L}=resample(rawPts,180),{a,b,R}=fit(P);let prev=0,t0=0,cov=0,ss=0;
+ P.forEach((p,i)=>{let t=Math.atan2(p.y-b,p.x-a);if(i){while(t-prev>Math.PI)t-=2*Math.PI;while(t-prev<-Math.PI)t+=2*Math.PI}else t0=t;prev=t;cov=Math.abs(t-t0);const d=(Math.hypot(p.x-a,p.y-b)-R)/R;ss+=d*d});
+ return{L,R,cov:cov*180/Math.PI,rms:Math.sqrt(ss/P.length),gap:Math.hypot(P[0].x-P[P.length-1].x,P[0].y-P[P.length-1].y)/R}}
+
+/* ---------- decision ---------- */
+function decide(raw){
+ let L=0;for(let i=1;i<raw.length;i++)L+=Math.hypot(raw[i].x-raw[i-1].x,raw[i].y-raw[i-1].y);
+ if(raw.length<10||L<80)return{v:'retry',why:'That stroke was too short. Draw a full circle.'};
+ const m=analyze(raw);
+ if(m.R<20)return{v:'retry',why:'Circle too small. Draw a larger one.',m};
+ if(m.cov<300)return{v:'retry',why:'Incomplete circle. Go all the way around.',m};
+ if(m.gap>0.5)return{v:'retry',why:'Close the circle near where you started.',m};
+ if(m.rms<BOT_RMS)return{v:'bot',why:'Too perfect. That looks like a bot.',m};
+ return{v:'human',why:'Natural imperfections detected.',m}}
+
+/* ---------- UI ---------- */
+function paint(color){ctx.clearRect(0,0,S,S);if(!raw.length){ctx.fillStyle=css('--mut');ctx.font='13px system-ui';ctx.textAlign='center';ctx.fillText('Draw here',S/2,S/2+4);return}
+ ctx.strokeStyle=color||css('--ink');ctx.lineWidth=3;ctx.lineJoin=ctx.lineCap='round';ctx.beginPath();raw.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));ctx.stroke()}
+function dots(){[...$('dots').children].forEach((d,i)=>d.className=i<fails?'u':'')}
+function say(t,c){$('msg').innerHTML='<span class="'+(c||'')+'">'+t+'</span>'}
+function reset(){raw=[];paint()}
+function lock(){locked=true;let s=COOL;const tick=()=>{if(s<=0){locked=false;fails=0;dots();say('You can try again now.');reset();return}say('Too many failed attempts. Try again in '+s+'s.','bad');s--;timer=setTimeout(tick,1000)};tick()}
+function verify(points){if(busy||locked)return;busy=true;$('spin').style.display='grid';
+ setTimeout(()=>{$('spin').style.display='none';busy=false;const r=decide(points);
+  $('dbg').textContent=r.m?'R='+r.m.R.toFixed(1)+'px  RMS='+(r.m.rms*100).toFixed(3)+'%  coverage='+r.m.cov.toFixed(0)+'°  gap='+(r.m.gap*100).toFixed(1)+'%  verdict='+r.v:'verdict='+r.v;
+  if(r.v==='human'){paint(css('--ok'));$('chal').style.display='none';$('done').style.display='block';return}
+  fails++;dots();paint(css('--bad'));
+  if(fails>=MAX){lock();return}
+  say(r.why+' ('+(MAX-fails)+' left)','bad');setTimeout(()=>{if(!busy&&!drawing&&!locked)reset()},1200)},700)}
+
+const pt=e=>{const r=cv.getBoundingClientRect();return{x:e.clientX-r.left,y:e.clientY-r.top}};
+cv.addEventListener('pointerdown',e=>{if(busy||locked)return;cv.setPointerCapture(e.pointerId);drawing=true;raw=[pt(e)];say('');paint()});
+cv.addEventListener('pointermove',e=>{if(!drawing)return;(e.getCoalescedEvents?e.getCoalescedEvents():[e]).forEach(c=>{const p=pt(c),l=raw[raw.length-1];if(Math.hypot(p.x-l.x,p.y-l.y)>=.5)raw.push(p)});paint()});
+const up=()=>{if(!drawing)return;drawing=false;verify(raw.slice())};
+cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
+$('clr').onclick=()=>{if(busy||locked)return;say('');reset()};
+$('bot').onclick=()=>{if(busy||locked)return;const R=80,a0=Math.random()*6.28;raw=[];for(let i=0;i<200;i++){const t=a0+2*Math.PI*i/199;raw.push({x:S/2+R*Math.cos(t),y:S/2+R*Math.sin(t)})}paint();verify(raw.slice())};
+$('back').onclick=()=>{$('done').style.display='none';$('chal').style.display='block';fails=0;dots();say('');reset()};
+$('tg').onclick=()=>{const d=$('dbg');d.style.display=d.style.display==='block'?'none':'block'};
+addEventListener('beforeunload',()=>clearTimeout(timer));
+dots();reset();
+</script></body></html>
